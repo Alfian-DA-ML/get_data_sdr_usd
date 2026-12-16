@@ -9,6 +9,8 @@ Skrip Python untuk menarik data nilai tukar akhir periode (_End-of-Period Rate_)
 3. **Format & Filter (`main`)**: Mengonversi periode bulanan menjadi format `YYYY-MM`, nama bulan, dan tanggal akhir bulan, lalu menyaring data hingga batas H-1 atau periode akhir (`END = "2026-12"`).
 4. **Export**: Menyimpan tabel hasil ke dalam folder `data/` dengan nama `sdr_usd_month_end.csv`, `sdr_usd_month_end.xlsx`, dan `sdr_usd_month_end.parquet`.
 
+Kekurangan: START dan END DATE masih hardcode
+
 ## Struktur Folder
 
 ```text
