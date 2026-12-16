@@ -1,8 +1,8 @@
 from pathlib import Path
 import xml.etree.ElementTree as ET
 from bs4 import BeautifulSoup
+import fastparquet  # noqa: F401
 import pandas as pd
-import fastparquet
 import requests
 import sdmx
 
@@ -10,6 +10,7 @@ START = "2025-01"
 END = "2026-12"
 SERIES_KEY = "USA.USD_XDR.EOP_RT.M"
 IMF_SDR_DAILY_URL = "https://www.imf.org/external/np/fin/data/rms_five.aspx"
+DECIMAL_PLACES = 6
 
 # Ensure the output data directory exists relative to the project root
 OUT_DIR = Path(__file__).resolve().parent.parent / "data"
@@ -44,33 +45,48 @@ def parse_series(xml_bytes: bytes) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def fetch_current_month_h1(cutoff: pd.Timestamp) -> dict | None:
-    # Fetch the latest daily USD per SDR rate up to H-1 from IMF's five-day table
-    resp = requests.get(IMF_SDR_DAILY_URL, timeout=30)
-    resp.raise_for_status()
-    soup = BeautifulSoup(resp.text, "html.parser")
-
+def _extract_usd_per_sdr_from_table(table) -> list[tuple[pd.Timestamp, float]]:
+    # Parse date headers and "U.S. dollar" values within a single HTML table
     date_headers: list[pd.Timestamp | None] = []
-    candidates: list[tuple[pd.Timestamp, float]] = []
+    pairs: list[tuple[pd.Timestamp, float]] = []
 
-    for tr in soup.select("table tr"):
+    for tr in table.find_all("tr"):
         cells = [c.get_text(" ", strip=True) for c in tr.find_all(["th", "td"], recursive=False)]
         if len(cells) < 2:
             continue
 
-        # Parse date header rows in the table (e.g., ['', 'December 15, 2026', ...])
         parsed_dates = [pd.to_datetime(col, errors="coerce") for col in cells[1:]]
         if sum(pd.notna(d) for d in parsed_dates) >= 2:
             date_headers = parsed_dates
             continue
 
-        # Read the "Currency units per SDR" U.S. dollar row (values around 1.3x USD per SDR)
-        if cells[0] == "U.S. dollar" and date_headers:
+        if cells[0].strip().lower() == "u.s. dollar" and date_headers:
             for dt, raw_val in zip(date_headers, cells[1:]):
-                if pd.notna(dt) and dt <= cutoff and raw_val:
-                    val = float(raw_val.replace(",", ""))
-                    if val > 1.0:
-                        candidates.append((dt.normalize(), val))
+                if pd.notna(dt) and raw_val:
+                    cleaned = raw_val.replace(",", "").strip()
+                    if cleaned:
+                        pairs.append((dt.normalize(), float(cleaned)))
+
+    return pairs
+
+
+def fetch_current_month_h1(cutoff: pd.Timestamp) -> dict | None:
+    # Fetch the latest daily USD per SDR rate up to H-1 from the "Currency units per SDR" table
+    resp = requests.get(IMF_SDR_DAILY_URL, timeout=30)
+    resp.raise_for_status()
+    soup = BeautifulSoup(resp.text, "html.parser")
+
+    candidates: list[tuple[pd.Timestamp, float]] = []
+
+    # Target leaf tables that explicitly belong to the "Currency units per SDR" section
+    for table in soup.find_all("table"):
+        if table.find("table") is not None:
+            continue
+        table_text = table.get_text(" ", strip=True).lower()
+        if "currency units per sdr" in table_text and "u.s. dollar" in table_text:
+            for dt, val in _extract_usd_per_sdr_from_table(table):
+                if dt <= cutoff:
+                    candidates.append((dt, val))
 
     if not candidates:
         return None
@@ -82,7 +98,7 @@ def fetch_current_month_h1(cutoff: pd.Timestamp) -> dict | None:
         "bulan": cutoff.strftime("%Y-%m"),
         "nama_bulan": cutoff.strftime("%B %Y"),
         "tanggal_akhir_bulan": latest_date,
-        "usd_per_sdr": latest_val,
+        "usd_per_sdr": round(latest_val, DECIMAL_PLACES),
     }
 
 
@@ -116,15 +132,18 @@ def main():
         if h1_row is not None:
             result = pd.concat([result, pd.DataFrame([h1_row])], ignore_index=True)
 
-    print(result.to_string(index=False))
+    # Standardize all exchange rates to exactly 6 decimal places across outputs
+    result["usd_per_sdr"] = result["usd_per_sdr"].astype(float).round(DECIMAL_PLACES)
 
-    # Export the final table to both CSV and Excel formats
+    print(result.to_string(index=False, float_format=lambda x: f"{x:.{DECIMAL_PLACES}f}"))
+
+    # Export the final table to CSV, Excel, and Parquet formats
     csv_path = OUT_DIR / "sdr_usd_month_end.csv"
     xlsx_path = OUT_DIR / "sdr_usd_month_end.xlsx"
     parquet_path = OUT_DIR / "sdr_usd_month_end.parquet"
-    result.to_csv(csv_path, index=False)
+    result.to_csv(csv_path, index=False, float_format=f"%.{DECIMAL_PLACES}f")
     result.to_excel(xlsx_path, index=False)
-    result.to_parquet(parquet_path, index=False)
+    result.to_parquet(parquet_path, index=False, engine="fastparquet")
     print(f"\nSaved:\n- {csv_path}\n- {xlsx_path}\n- {parquet_path}")
 
 
