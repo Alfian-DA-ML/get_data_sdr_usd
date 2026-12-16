@@ -2,6 +2,7 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 from bs4 import BeautifulSoup
 import pandas as pd
+import fastparquet
 import requests
 import sdmx
 
@@ -120,9 +121,11 @@ def main():
     # Export the final table to both CSV and Excel formats
     csv_path = OUT_DIR / "sdr_usd_month_end.csv"
     xlsx_path = OUT_DIR / "sdr_usd_month_end.xlsx"
+    parquet_path = OUT_DIR / "sdr_usd_month_end.parquet"
     result.to_csv(csv_path, index=False)
     result.to_excel(xlsx_path, index=False)
-    print(f"\nSaved:\n- {csv_path}\n- {xlsx_path}")
+    result.to_parquet(parquet_path, index=False)
+    print(f"\nSaved:\n- {csv_path}\n- {xlsx_path}\n- {parquet_path}")
 
 
 if __name__ == "__main__":
