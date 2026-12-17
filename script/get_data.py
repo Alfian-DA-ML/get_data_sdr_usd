@@ -1,3 +1,5 @@
+import argparse
+import os
 from pathlib import Path
 import xml.etree.ElementTree as ET
 from bs4 import BeautifulSoup
@@ -6,15 +8,59 @@ import pandas as pd
 import requests
 import sdmx
 
-START = "2025-01"
-END = "2026-12"
 SERIES_KEY = "USA.USD_XDR.EOP_RT.M"
 IMF_SDR_DAILY_URL = "https://www.imf.org/external/np/fin/data/rms_five.aspx"
+IMF_TZ = "America/New_York"
 DECIMAL_PLACES = 6
 
 # Ensure the output data directory exists relative to the project root
 OUT_DIR = Path(__file__).resolve().parent.parent / "data"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def parse_args() -> argparse.Namespace:
+    # Support CLI flags and environment variables for ETL scheduling and backfill
+    parser = argparse.ArgumentParser(description="Fetch SDR to USD exchange rate table")
+    parser.add_argument(
+        "--start",
+        default=os.getenv("SDR_START"),
+        help="Start period (YYYY-MM); defaults to Jan of previous reference year",
+    )
+    parser.add_argument(
+        "--end",
+        default=os.getenv("SDR_END"),
+        help="End period (YYYY-MM); defaults to reference date month",
+    )
+    parser.add_argument(
+        "--as-of",
+        default=os.getenv("SDR_AS_OF"),
+        help="Reference date (YYYY-MM-DD); defaults to H-1 in America/New_York",
+    )
+    parser.add_argument(
+        "--daily-source",
+        default=os.getenv("SDR_DAILY_SOURCE", "rms_five"),
+        choices=["rms_five", "none"],
+        help="Daily source for active month when monthly SDMX data is not yet released",
+    )
+    return parser.parse_args()
+
+
+def resolve_window(args: argparse.Namespace) -> tuple[pd.Timestamp, pd.Period, pd.Period]:
+    # Resolve reference date (H-1 in IMF_TZ unless overridden) and dynamic period bounds
+    if args.as_of:
+        ref_date = pd.to_datetime(args.as_of).normalize()
+    else:
+        imf_today = pd.Timestamp.now(tz=IMF_TZ).normalize().tz_localize(None)
+        ref_date = imf_today - pd.Timedelta(days=1)
+
+    end_period = pd.Period(args.end, freq="M") if args.end else ref_date.to_period("M")
+    start_str = args.start if args.start else f"{ref_date.year - 1}-01"
+    start_period = pd.Period(start_str, freq="M")
+
+    if start_period > end_period:
+        raise ValueError(f"Start period ({start_period}) cannot be after end period ({end_period})")
+
+    return ref_date, start_period, end_period
 
 
 def fetch_imf_er(key: str, start: str) -> bytes:
@@ -70,15 +116,13 @@ def _extract_usd_per_sdr_from_table(table) -> list[tuple[pd.Timestamp, float]]:
     return pairs
 
 
-def fetch_current_month_h1(cutoff: pd.Timestamp) -> dict | None:
-    # Fetch the latest daily USD per SDR rate up to H-1 from the "Currency units per SDR" table
+def _fetch_from_rms_five(cutoff: pd.Timestamp) -> list[tuple[pd.Timestamp, float]]:
+    # Scrape daily USD per SDR candidates from IMF's five-day valuation page
     resp = requests.get(IMF_SDR_DAILY_URL, timeout=30)
     resp.raise_for_status()
     soup = BeautifulSoup(resp.text, "html.parser")
 
     candidates: list[tuple[pd.Timestamp, float]] = []
-
-    # Target leaf tables that explicitly belong to the "Currency units per SDR" section
     for table in soup.find_all("table"):
         if table.find("table") is not None:
             continue
@@ -87,13 +131,21 @@ def fetch_current_month_h1(cutoff: pd.Timestamp) -> dict | None:
             for dt, val in _extract_usd_per_sdr_from_table(table):
                 if dt <= cutoff:
                     candidates.append((dt, val))
+    return candidates
 
-    if not candidates:
+
+def fetch_current_month_rate(cutoff: pd.Timestamp, source: str = "rms_five") -> dict | None:
+    # Resolve active month observation up to cutoff with safe fallback
+    if source == "none":
         return None
 
-    # Select the most recent observation on or before the cutoff date (H-1)
-    candidates.sort(key=lambda x: x[0])
-    latest_date, latest_val = candidates[-1]
+    candidates = _fetch_from_rms_five(cutoff) if source == "rms_five" else []
+    valid_same_month = [item for item in candidates if item[0].to_period("M") == cutoff.to_period("M")]
+    if not valid_same_month:
+        return None
+
+    valid_same_month.sort(key=lambda x: x[0])
+    latest_date, latest_val = valid_same_month[-1]
     return {
         "bulan": cutoff.strftime("%Y-%m"),
         "nama_bulan": cutoff.strftime("%B %Y"),
@@ -103,8 +155,11 @@ def fetch_current_month_h1(cutoff: pd.Timestamp) -> dict | None:
 
 
 def main():
-    # Fetch and validate the raw monthly exchange rate dataset
-    raw_xml = fetch_imf_er(SERIES_KEY, START)
+    # Resolve dynamic window and fetch monthly SDMX dataset
+    args = parse_args()
+    ref_date, start_period, end_period = resolve_window(args)
+
+    raw_xml = fetch_imf_er(SERIES_KEY, start_period.strftime("%Y-%m"))
     df = parse_series(raw_xml)
     if df.empty:
         raise RuntimeError(f"Data kosong untuk key {SERIES_KEY}")
@@ -115,24 +170,25 @@ def main():
     df["nama_bulan"] = periods.to_timestamp().strftime("%B %Y")
     df["tanggal_akhir_bulan"] = periods.to_timestamp(how="end").normalize()
 
-    # Filter records up to yesterday (H-1) or the configured end period
-    yesterday = pd.Timestamp.today().normalize() - pd.Timedelta(days=1)
-    cutoff = min(yesterday, pd.Period(END, freq="M").end_time)
+    # Filter observations within [start_period, min(ref_date, end_period)]
+    cutoff = min(ref_date, end_period.end_time)
+    start_ts = start_period.start_time.normalize()
+
     result = (
-        df[df["tanggal_akhir_bulan"] <= cutoff]
+        df[(df["tanggal_akhir_bulan"] >= start_ts) & (df["tanggal_akhir_bulan"] <= cutoff)]
         .sort_values("tanggal_akhir_bulan")
         [["bulan", "nama_bulan", "tanggal_akhir_bulan", "usd_per_sdr"]]
         .reset_index(drop=True)
     )
 
-    # Append active month H-1 observation when monthly data has not been released yet
+    # Append active month observation when monthly SDMX series is not yet available
     current_ym = cutoff.strftime("%Y-%m")
     if current_ym not in set(result["bulan"]):
-        h1_row = fetch_current_month_h1(cutoff)
+        h1_row = fetch_current_month_rate(cutoff, source=args.daily_source)
         if h1_row is not None:
             result = pd.concat([result, pd.DataFrame([h1_row])], ignore_index=True)
 
-    # Standardize all exchange rates to exactly 6 decimal places across outputs
+    # Standardize all exchange rates to 6 decimal places across outputs
     result["usd_per_sdr"] = result["usd_per_sdr"].astype(float).round(DECIMAL_PLACES)
 
     print(result.to_string(index=False, float_format=lambda x: f"{x:.{DECIMAL_PLACES}f}"))
