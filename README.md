@@ -23,7 +23,7 @@ Proses penyusunan rekap kurs akhir bulan untuk kebutuhan pelaporan dapat diibara
 
 ---
 
-## Contoh Nyata Pengambilan Data (Skenario & Studi Kasus)
+## Contoh Skenario Pengambilan Data
 
 ### 1. Jalan Normal Saat Tengah Bulan: Kamis, 17 Desember 2026
 
