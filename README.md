@@ -6,11 +6,11 @@ Skrip Python untuk menarik data nilai tukar akhir periode (_End-of-Period Rate_)
 
 ## Analogi: Seperti Buku Kas Bulanan & Catatan Harian
 
-Proses penyusunan rekap kurs akhir bulan untuk kebutuhan pelaporan dapat diibaratkan seperti ini:
+Penyusunan rekap kurs akhir bulan untuk laporan bisa digambarkan seperti ini:
 
-- **Data Bulanan IMF SDMX (`USA.USD_XDR.EOP_RT.M`)** ibarat **rekap resmi akhir bulan yang baru dicetak setelah bulannya selesai**. Untuk bulan-bulan yang sudah lewat, angkanya sudah resmi per akhir bulan (`31`, `30`, atau `28`). Tapi untuk **bulan yang sedang berjalan**, angka resminya belum keluar karena bulannya belum beres.
-- **Halaman IMF `rms_five.aspx` (`Currency units per SDR` -> `U.S. dollar`)** ibarat **catatan harian 5 hari terakhir**. Kalau bulan berjalan belum punya angka bulanan di SDMX, skrip melongok catatan 5 harian ini dan mengambil tanggal terbaru yang tidak melewati batas tanggal acuan (`H-1` waktu `America/New_York`).
-- **Kolom `tanggal_akhir_bulan`** menunjukkan tanggal observasi dari baris tersebut: untuk bulan yang sudah terbit di SDMX isinya tanggal akhir bulan kalender; untuk bulan berjalan yang masih pakai data harian, isinya tanggal kurs harian yang berhasil diambil.
+- **Data Bulanan IMF SDMX (`USA.USD_XDR.EOP_RT.M`)** adalah **rekap resmi akhir bulan**. Untuk bulan yang sudah lewat, nilainya sudah tersedia per akhir bulan (`31`, `30`, atau `28`). Untuk **bulan yang sedang berjalan**, angka bulanannya belum terbit karena periode bulannya belum selesai.
+- **Halaman IMF `rms_five.aspx` (`Currency units per SDR` -> `U.S. dollar`)** berisi **data harian sekitar 5 hari terakhir**. Jika bulan berjalan belum muncul di data bulanan SDMX, skrip mengambil nilai harian terbaru pada atau sebelum batas tanggal acuan (`H-1` waktu `America/New_York`).
+- **Kolom `tanggal_akhir_bulan`** menandakan tanggal data pada baris tersebut: tanggal akhir bulan kalender untuk data bulanan SDMX, atau tanggal observasi harian untuk bulan berjalan yang memakai data harian.
 
 ---
 
